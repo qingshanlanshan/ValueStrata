@@ -1,0 +1,200 @@
+diff --git a/src/blob_gc_job.cc b/src/blob_gc_job.cc
+index 752c4ba..70e851b 100644
+--- a/src/blob_gc_job.cc
++++ b/src/blob_gc_job.cc
+@@ -587,8 +587,10 @@ Status BlobGCJob::RewriteValidKeyToLSM() {
+       s = Status::ShutdownInProgress();
+       break;
+     }
+-    // s = db_impl->WriteWithCallback(wo, &write_batch.first, &write_batch.second);
+-    s = db_impl->Write(wo, &write_batch.first);
++    // Write with the callback: a plain Write let a key updated after the GC's
++    // liveness check revert to its old value; the callback returns Busy and
++    // skips the write when the key's index has changed meanwhile.
++    s = db_impl->WriteWithCallback(wo, &write_batch.first, &write_batch.second);
+     if (s.ok()) {
+       // count written bytes for new blob index.
+       metrics_.bytes_written += write_batch.first.GetDataSize();
+diff --git a/src/blob_storage.cc b/src/blob_storage.cc
+index c87556b..4e0c1ed 100644
+--- a/src/blob_storage.cc
++++ b/src/blob_storage.cc
+@@ -29,7 +29,7 @@ Status BlobStorage::Get(const ReadOptions &options, const BlobIndex &index,
+   auto sfile = FindFile(index.file_number).lock();
+   if (!sfile) {
+     if (db_options_.sep_before_flush) {
+-      return ReadBuildingFile(options, index, record);
++      return ReadBuildingFile(options, index, record, buffer);
+     }
+     return Status::Corruption("Missing blob file: " +
+                               std::to_string(index.file_number));
+@@ -45,7 +45,8 @@ Status BlobStorage::Get(const ReadOptions &options, const BlobIndex &index,
+ 
+ Status BlobStorage::ReadBuildingFile(const ReadOptions &options,
+                                      const BlobIndex &index,
+-                                     BlobRecord *record) {
++                                     BlobRecord *record,
++                                     PinnableSlice *pinned) {
+   auto reader = FindBuildingFile(index.file_number).lock();
+   if (!reader) {
+     return Status::Corruption("File " + std::to_string(index.file_number) +
+@@ -70,8 +71,18 @@ Status BlobStorage::ReadBuildingFile(const ReadOptions &options,
+   if (!s.ok()) {
+     return s;
+   }
++  // Building files come from the foreground builder, which writes key and
++  // value (BlobRecord::only_value is false).
++  record->only_value = false;
+   buffer.reset(std::move(ubuf), blob);
+   s = decoder.DecodeRecord(&blob, record, &buffer);
++  if (s.ok()) {
++    // Pin the bytes that record points into in the caller's buffer (as
++    // BlobFileReader::Get does); the local OwnedSlice freed them on return.
++    const Slice bytes = buffer;
++    char* owned = buffer.release();
++    pinned->PinSlice(bytes, OwnedSlice::CleanupFunc, owned, nullptr);
++  }
+   return s;
+ }
+ 
+diff --git a/src/blob_storage.h b/src/blob_storage.h
+index a926d2c..f91e5b7 100644
+--- a/src/blob_storage.h
++++ b/src/blob_storage.h
+@@ -140,8 +140,9 @@ class BlobStorage {
+   void ExportBlobFiles(
+       std::map<uint64_t, std::weak_ptr<BlobFileMeta>>& ret) const;
+ 
++  // The record points into *buffer, which keeps the bytes alive.
+   Status ReadBuildingFile(const ReadOptions& options, const BlobIndex& index,
+-                          BlobRecord* record);
++                          BlobRecord* record, PinnableSlice* buffer);
+ 
+  private:
+   friend class BlobFileSet;
+diff --git a/src/db_impl.cc b/src/db_impl.cc
+index 29d2e81..2d167d9 100644
+--- a/src/db_impl.cc
++++ b/src/db_impl.cc
+@@ -1252,7 +1252,10 @@ void TitanDBImpl::OnCompactionCompleted(
+                       bool output) {
+     for (const auto& file : files) {
+       auto tp_iter = compaction_job_info.table_properties.find(file);
+-      if (tp_iter == compaction_job_info.table_properties.end()) {
++      // A null TableProperties entry is skipped like a missing one
++      // (dereferencing it crashed the compaction thread).
++      if (tp_iter == compaction_job_info.table_properties.end() ||
++          !tp_iter->second) {
+         if (output) {
+           ROCKS_LOG_WARN(
+               db_options_.info_log,
+diff --git a/src/db_iter.h b/src/db_iter.h
+index 34affde..59d15cc 100644
+--- a/src/db_iter.h
++++ b/src/db_iter.h
+@@ -1,5 +1,16 @@
+ #pragma once
+ 
++#include <atomic>
++#include <chrono>
++// Iterator blob-fetch profiling (defined in table_builder.cc, read by the
++// benchmark driver): time of the fetches, their SSD reads (count, bytes, device
++// time; the time needs perf level >= kEnableTimeExceptForMutex on the scanning
++// thread), and the number and record bytes of the fetches.
++extern std::atomic<uint64_t> diffkv_iter_blob_ns;
++extern std::atomic<uint64_t> diffkv_iter_blob_reads, diffkv_iter_blob_bytes, diffkv_iter_blob_io_ns;
++extern std::atomic<uint64_t> diffkv_iter_blob_fetches, diffkv_iter_blob_rec_bytes;
++namespace rocksdb { extern thread_local uint64_t g_rafr_reads; }
++
+ #ifndef __STDC_FORMAT_MACROS
+ #define __STDC_FORMAT_MACROS
+ #endif
+@@ -13,6 +24,7 @@
+ #include "future"
+ #include "logging/logging.h"
+ #include "rocksdb/env.h"
++#include "rocksdb/iostats_context.h"
+ #include "vector"
+ 
+ #include "threadpool.h"
+@@ -35,7 +47,9 @@ class TitanDBIterator : public Iterator {
+         stats_(stats),
+         info_log_(info_log) {}
+ 
+-  bool Valid() const override { return iter_->Valid(); /*&& status_.ok(); */ }
++  // A failed value fetch ends the iteration; without the status check the
++  // iterator stayed valid and value() returned the previous entry's value.
++  bool Valid() const override { return iter_->Valid() && status_.ok(); }
+ 
+   Status status() const override {
+     // assume volatile inner iter
+@@ -234,6 +248,20 @@ void Scan(const Slice& target, int& len, std::vector<std::string>& keys,
+   }
+ 
+   void GetBlobValue() {
++    // Profiling of this fetch (see diffkv_iter_blob_* above).
++    struct BlobTimer {
++      std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
++      uint64_t r0 = rocksdb::g_rafr_reads, b0 = get_iostats_context()->bytes_read,
++               n0 = get_iostats_context()->read_nanos;
++      ~BlobTimer() {
++        diffkv_iter_blob_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                            std::chrono::steady_clock::now() - t0)
++                                            .count());
++        diffkv_iter_blob_reads += rocksdb::g_rafr_reads - r0;
++        diffkv_iter_blob_bytes += get_iostats_context()->bytes_read - b0;
++        diffkv_iter_blob_io_ns += get_iostats_context()->read_nanos - n0;
++      }
++    } blob_timer;
+     assert(iter_->status().ok());
+ 
+     BlobIndex index;
+@@ -251,17 +279,28 @@ void Scan(const Slice& target, int& len, std::vector<std::string>& keys,
+       std::unique_ptr<BlobFilePrefetcher> prefetcher;
+       status_ = storage_->NewPrefetcher(index.file_number, &prefetcher);
+       if (!status_.ok()) {
+-        ROCKS_LOG_ERROR(
+-            info_log_,
+-            "Titan iterator: failed to create prefetcher for blob file %" PRIu64
+-            ": %s",
+-            index.file_number, status_.ToString().c_str());
++        // With sep_before_flush, values of at least mid_blob_size go to blob
++        // files that are registered only at the next flush ("building
++        // files"), which have no prefetcher. BlobStorage::Get reads them
++        // (ReadBuildingFile); the iterator used to skip the value and return
++        // the previous entry's value.
++        buffer_.Reset();
++        record_ = BlobRecord();
++        status_ = storage_->Get(options_, index, &record_, &buffer_);
++        if (!status_.ok()) {
++          ROCKS_LOG_ERROR(
++              info_log_,
++              "Titan iterator: failed to read blob file %" PRIu64 ": %s",
++              index.file_number, status_.ToString().c_str());
++        }
+         return;
+       }
+       it = files_.emplace(index.file_number, std::move(prefetcher)).first;
+     }
+ 
+     buffer_.Reset();
++    diffkv_iter_blob_fetches++;
++    diffkv_iter_blob_rec_bytes += index.blob_handle.size;
+     status_ = it->second->Get(options_, index.blob_handle, &record_, &buffer_);
+     if (!status_.ok()) {
+       ROCKS_LOG_ERROR(
+diff --git a/src/table_builder.cc b/src/table_builder.cc
+index 2c93b17..431486b 100644
+--- a/src/table_builder.cc
++++ b/src/table_builder.cc
+@@ -11,6 +11,10 @@
+ #include "monitoring/statistics.h"
+ 
+ std::atomic<uint64_t> blob_merge_time{0};
++// Iterator blob-fetch profiling (db_iter.h).
++std::atomic<uint64_t> diffkv_iter_blob_ns{0};
++std::atomic<uint64_t> diffkv_iter_blob_reads{0}, diffkv_iter_blob_bytes{0}, diffkv_iter_blob_io_ns{0};
++std::atomic<uint64_t> diffkv_iter_blob_fetches{0}, diffkv_iter_blob_rec_bytes{0};
+ std::atomic<uint64_t> blob_read_time{0};
+ std::atomic<uint64_t> blob_add_time{0};
+ std::atomic<uint64_t> blob_finish_time{0};

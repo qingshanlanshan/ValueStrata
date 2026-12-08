@@ -1,0 +1,26 @@
+diff --git a/util/file_reader_writer.cc b/util/file_reader_writer.cc
+index b6a5eefcf..d1b45e155 100644
+--- a/util/file_reader_writer.cc
++++ b/util/file_reader_writer.cc
+@@ -69,8 +69,13 @@ Status SequentialFileReader::Skip(uint64_t n) {
+   return file_->Skip(n);
+ }
+ 
++// Reads issued by this thread through RandomAccessFileReader (read by the
++// benchmark driver to count a range lookup's SSD reads).
++thread_local uint64_t g_rafr_reads = 0;
++
+ Status RandomAccessFileReader::Read(uint64_t offset, size_t n, Slice* result,
+                                     char* scratch, bool for_compaction) const {
++  ++g_rafr_reads;
+   Status s;
+   uint64_t elapsed = 0;
+   {
+@@ -194,6 +199,7 @@ Status RandomAccessFileReader::Read(uint64_t offset, size_t n, Slice* result,
+ 
+ Status RandomAccessFileReader::MultiRead(ReadRequest* read_reqs,
+                                          size_t num_reqs) const {
++  g_rafr_reads += num_reqs;
+   Status s;
+   uint64_t elapsed = 0;
+   assert(!use_direct_io());

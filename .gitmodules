@@ -1,0 +1,15 @@
+[submodule "engine/third-party/gflags"]
+	path = engine/third-party/gflags
+	url = https://github.com/gflags/gflags.git
+[submodule "engine/third-party/lz4"]
+	path = engine/third-party/lz4
+	url = https://github.com/lz4/lz4.git
+[submodule "engine/third-party/snappy"]
+	path = engine/third-party/snappy
+	url = https://github.com/google/snappy.git
+[submodule "engine/third-party/zlib"]
+	path = engine/third-party/zlib
+	url = https://github.com/madler/zlib.git
+[submodule "engine/third-party/zstd"]
+	path = engine/third-party/zstd
+	url = https://github.com/facebook/zstd.git

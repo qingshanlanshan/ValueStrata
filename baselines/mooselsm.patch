@@ -1,0 +1,124 @@
+diff --git a/db/blob/blob_file_builder.cc b/db/blob/blob_file_builder.cc
+index 35269fdb5..61bdd36d5 100644
+--- a/db/blob/blob_file_builder.cc
++++ b/db/blob/blob_file_builder.cc
+@@ -6,6 +6,7 @@
+ #include "db/blob/blob_file_builder.h"
+ 
+ #include <cassert>
++#include <chrono>
+ 
+ #include "db/blob/blob_contents.h"
+ #include "db/blob/blob_file_addition.h"
+@@ -30,6 +31,9 @@
+ 
+ namespace ROCKSDB_NAMESPACE {
+ 
++std::atomic<uint64_t> g_blob_gc_read_ns{0};
++std::atomic<uint64_t> g_blob_gc_write_ns{0};
++
+ BlobFileBuilder::BlobFileBuilder(
+     VersionSet* versions, FileSystem* fs,
+     const ImmutableOptions* immutable_options,
+@@ -97,6 +101,20 @@ BlobFileBuilder::~BlobFileBuilder() = default;
+ 
+ Status BlobFileBuilder::Add(const Slice& key, const Slice& value,
+                             std::string* blob_index) {
++  // Blob writes during compaction count as garbage-collection write time.
++  struct GcWriteTimer {
++    bool on;
++    std::chrono::steady_clock::time_point t0;
++    ~GcWriteTimer() {
++      if (on) {
++        g_blob_gc_write_ns += uint64_t(
++            std::chrono::duration_cast<std::chrono::nanoseconds>(
++                std::chrono::steady_clock::now() - t0)
++                .count());
++      }
++    }
++  } gc_timer{creation_reason_ == BlobFileCreationReason::kCompaction,
++             std::chrono::steady_clock::now()};
+   assert(blob_index);
+   assert(blob_index->empty());
+ 
+diff --git a/db/blob/blob_file_builder.h b/db/blob/blob_file_builder.h
+index 8e7aab502..2a8cc39b9 100644
+--- a/db/blob/blob_file_builder.h
++++ b/db/blob/blob_file_builder.h
+@@ -4,6 +4,7 @@
+ //  (found in the LICENSE.Apache file in the root directory).
+ #pragma once
+ 
++#include <atomic>
+ #include <cinttypes>
+ #include <functional>
+ #include <memory>
+@@ -18,6 +19,12 @@
+ 
+ namespace ROCKSDB_NAMESPACE {
+ 
++// Process-wide time (ns) spent by integrated BlobDB garbage collection: reading
++// the blobs that a compaction relocates, and writing them to new blob files.
++// Read by the benchmark driver (GC_BREAKDOWN line).
++extern std::atomic<uint64_t> g_blob_gc_read_ns;
++extern std::atomic<uint64_t> g_blob_gc_write_ns;
++
+ class VersionSet;
+ class FileSystem;
+ class SystemClock;
+diff --git a/db/compaction/compaction_iterator.cc b/db/compaction/compaction_iterator.cc
+index abfa7a692..39837c1ec 100644
+--- a/db/compaction/compaction_iterator.cc
++++ b/db/compaction/compaction_iterator.cc
+@@ -5,6 +5,7 @@
+ 
+ #include "db/compaction/compaction_iterator.h"
+ 
++#include <chrono>
+ #include <iterator>
+ #include <limits>
+ 
+@@ -1140,8 +1141,13 @@ void CompactionIterator::GarbageCollectBlobIfNeeded() {
+     {
+       assert(blob_fetcher_);
+ 
++      const auto fetch_t0 = std::chrono::steady_clock::now();
+       const Status s = blob_fetcher_->FetchBlob(
+           user_key(), blob_index, prefetch_buffer, &blob_value_, &bytes_read);
++      g_blob_gc_read_ns += uint64_t(
++          std::chrono::duration_cast<std::chrono::nanoseconds>(
++              std::chrono::steady_clock::now() - fetch_t0)
++              .count());
+ 
+       if (!s.ok()) {
+         status_ = s;
+diff --git a/db/db_iter.cc b/db/db_iter.cc
+index 247542811..309d8fbde 100644
+--- a/db/db_iter.cc
++++ b/db/db_iter.cc
+@@ -75,7 +75,7 @@ DBIter::DBIter(Env* _env, const ReadOptions& read_options,
+       read_tier_(read_options.read_tier),
+       fill_cache_(read_options.fill_cache),
+       verify_checksums_(read_options.verify_checksums),
+-      expose_blob_index_(expose_blob_index),
++      expose_blob_index_(expose_blob_index || read_options.keys_only),
+       is_blob_(false),
+       arena_mode_(arena_mode),
+       io_activity_(read_options.io_activity),
+diff --git a/include/rocksdb/options.h b/include/rocksdb/options.h
+index a938e1baa..35a6b6af2 100644
+--- a/include/rocksdb/options.h
++++ b/include/rocksdb/options.h
+@@ -1753,6 +1753,12 @@ struct ReadOptions {
+   // Default: false
+   bool auto_readahead_size = false;
+ 
++  // Iterators: keys only. Separated (blob) values are not fetched; value() of
++  // such an entry is its blob index. Inline values are read with their blocks
++  // as usual.
++  // Default: false
++  bool keys_only = false;
++
+   // *** END options only relevant to iterators or scans ***
+ 
+   // *** BEGIN options for RocksDB internal use only ***
