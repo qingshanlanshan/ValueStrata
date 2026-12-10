@@ -107,7 +107,8 @@ workload() {
     ycsb-b) WL="--read_ratio=0.95 --scan_ratio=0" ;;
     ycsb-c) WL="--read_ratio=1.0 --scan_ratio=0" ;;
     ycsb-d) WL="--read_ratio=0.95 --scan_ratio=0 --insert_ratio=0.05" ;;
-    ycsb-e) WL="--read_ratio=0 --scan_ratio=0.95 --insert_ratio=0.05 --scan_len_dist=1:1-100" ;;
+    ycsb-e) seq 1 100 | sed 's/$/ 1/' > "$LOGS/ycsb_e_scanlen.txt"
+         WL="--read_ratio=0 --scan_ratio=0.95 --insert_ratio=0.05 --scan_len_dist=table:$LOGS/ycsb_e_scanlen.txt" ;;
     ycsb-f) WL="--read_ratio=0.5 --scan_ratio=0 --rmw_ratio=0.5" ;;
     udb) WL="--read_ratio=0.806 --scan_ratio=0.035 --key_model=mixgraph"
          WL+=" --scan_len_dist=0.6:1-1,0.2:2-100,0.1:200-200,0.09:101-1000,0.01:1001-10000" ;;
