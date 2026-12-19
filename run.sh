@@ -137,7 +137,7 @@ optimizer_args() {   # the workload as the optimizer sees it, including workload
   for f in "${EXTRA[@]}"; do
     case "$f" in --read_ratio=*|--scan_ratio=*) opt=$(echo "$opt" | sed -E 's/--update_ratio=[^ ]*//') ;; esac
   done
-  echo "--num_keys=$KEYS $opt"
+  echo "--num_keys=$KEYS --test_ops=$((OPS + 100000)) $opt"
   for f in "${EXTRA[@]}"; do
     case "$f" in
       --read_ratio=*|--scan_ratio=*|--insert_ratio=*|--rmw_ratio=*|--value_median=*|--value_sigma=*|--value_cap=*|\
