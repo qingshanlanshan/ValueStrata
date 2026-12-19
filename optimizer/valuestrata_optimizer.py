@@ -175,8 +175,9 @@ def distinct_curve(N, theta):
 
 
 def survival(N, theta, E):
-    """f = E / K for the K updates that yield E distinct keys among N keys (1 outside 0 < E < N)."""
-    if E <= 0 or E >= N:
+    """f = E / K for the K updates that yield E distinct keys among N keys (1 for E <= 0; E >= N takes the curve's
+    end)."""
+    if E <= 0:
         return 1.0
     D, logK = distinct_curve(N, theta)
     if E <= D[0]:
@@ -347,22 +348,24 @@ class Model:
                       wl.theta, tmax=MAX_RATIO, t1max=wl.F / C0)
         return dict(caps=t["caps"], runs=t["runs"], C0=C0)
 
-    def value_space(self, phi, s_val, sb):
+    def value_space(self, phi, s_val, sb, b_range):
         """Value-space shape: the best value tree, or the log if that costs less. In the value tree
-        a_i = 2 rho beta phi f_i s_val/B and b_i = gamma r + alpha phi (1 - delta) eps c_i (Section 3.4)."""
+        a_i = 2 rho beta phi f_i s_val/B and b_i = b_range + alpha phi (1 - delta) eps c_i (Section 3.4), with
+        b_range = gamma r, or 0 where the cap of Equation (4) holds."""
         wl = self.wl
         Ns, Fv = max(1, int(phi * wl.N)), wl.F * sb
         V = Ns * s_val
         V_end = V + wl.beta * phi * wl.ops * s_val
-        tree = calc_tree(2 * RHO * wl.beta * phi, s_val / B, wl.gamma * RUN_FRACTION,
+        tree = calc_tree(2 * RHO * wl.beta * phi, s_val / B, b_range,
                          wl.alpha * phi * EPS * (1 - DELTA), Ns, s_val, Fv, V_end, wl.theta,
                          tmax=MAX_RATIO, t1max=MAX_RATIO)
         # Tree against log by their shape-dependent costs: the tree's level costs against the log's R runs (every flush
-        # stays a run, nothing is rewritten) at gamma each, less the rho per value its random reads save over the
-        # tree's extent reads (Equation (4)); the tree's dual-path lookup saves point lookups 1 - delta of a value
-        # read (Equation (5); its false positives are already in the tree's cost).
+        # stays a run, nothing is rewritten), of which a range lookup reads at most l phi values, one read each
+        # (Equation (4)), less the rho per value its random reads save over the tree's sequential reads; the tree's
+        # dual-path lookup saves point lookups 1 - delta of a value read (Equation (5); its false positives are
+        # already in the tree's cost).
         R = (V + wl.beta * phi * wl.ops * s_val / 2) / Fv
-        J_log = wl.gamma * R - wl.gamma * RHO * wl.ell * phi * min(1.0, s_val / B)
+        J_log = wl.gamma * min(R, wl.ell * phi) - wl.gamma * RHO * wl.ell * phi * min(1.0, s_val / B)
         J_tree = tree["J"] - wl.alpha * phi * (1 - DELTA)
         if J_log < J_tree:
             return dict(log=True, runs=[], caps=[int(V_end)], f=[1.0], C0=Fv)
@@ -411,8 +414,15 @@ class Model:
     def solve(self, t):
         """Best key tree and value space for threshold t (the two are independent for a fixed t)."""
         phi, s_val, v_in, sb, vmean, s_key = self.wl.stats(t)
-        cfg = dict(t=t, kt=self.key_tree(s_key, vmean), vt=None if phi <= 0 else self.value_space(phi, s_val, sb))
-        return cfg, self.evaluate(cfg)
+        kt = self.key_tree(s_key, vmean)
+        if phi <= 0:
+            cfg = dict(t=t, kt=kt, vt=None)
+            return cfg, self.evaluate(cfg)
+        rows = []
+        for b_range in (self.wl.gamma * RUN_FRACTION, 0.0):   # Equation (4): with and without the range term
+            cfg = dict(t=t, kt=kt, vt=self.value_space(phi, s_val, sb, b_range))
+            rows.append((cfg, self.evaluate(cfg)))
+        return min(rows, key=lambda x: x[1]["J"])
 
     def optimize(self, thresholds):
         """Equation (6): the configuration with the least J over the threshold grid (the first on ties). If it keeps
