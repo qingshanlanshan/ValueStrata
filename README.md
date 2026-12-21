@@ -63,7 +63,7 @@ Every experiment is a set of `run.sh run` invocations, one per system (`ours ter
 | YCSB core workloads | `--workload ycsb-a` ... `--workload ycsb-f` (scrambled Zipf 0.99) |
 | Real-world workloads | `--workload udb`, `zippydb`, `up2x` (MixGraph key model and range lengths), `linkbench` |
 | Value size (data kept at about 103 GB) | `--keys 98285926 -- --value_median=256`; 512 B: `--keys 49711019`; 4 KB: `--keys 6277369`; 16 KB: `--keys 1571062` |
-| Range-lookup length (operations scaled by 16 / length) | `--ops 4000000 -- --scan_length=4`; 64: `--ops 250000`; 256: `--ops 62500`; 1024: `--ops 15625` |
+| Range-lookup length | `-- --scan_length=4` (also 64, 256, 1024) |
 | Key skew | `-- --zipf=0.8` (also 1.0, 1.1, 1.2) |
 | Block cache (ValueStrata keeps the default mix's configuration) | `-- --block_cache_mb=64` (also 256, 4096, 16384) |
 | Memory cap with buffered I/O (default mix's configuration) | `--memcap 5` (also 10, 15, 20, 25) |
