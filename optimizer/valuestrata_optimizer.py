@@ -451,28 +451,13 @@ def _mb(caps):
     return ",".join(str(max(1, round(c / 2 ** 20))) for c in caps)
 
 
-def pacing_factor(wl, t, vt, theta):
-    """--vt_pace_w: the value tree's rewrite factor W = 1 + s_b sum_i f_i T_i / n_i (s_b = share of value bytes
-    separated), for the capacities the engine is given (whole MB). The engine limits flush and compaction writes to
-    W times the user bytes written."""
-    phi, s_val, _, sb, _, _ = wl.stats(t)
-    Ns = int(phi * wl.N)
-    C = [wl.F * sb] + [max(1, round(c / 2 ** 20)) * 2 ** 20 for c in vt["caps"]]
-    acc, x = 0.0, 0.0
-    for i in range(1, len(C)):
-        acc += C[i - 1]
-        x += survival(Ns, theta, acc / s_val) * (C[i] / C[i - 1]) / vt["runs"][i - 1]
-    return 1 + sb * x
-
-
-def bench_flags(wl, cfg, pace_theta):
+def bench_flags(wl, cfg):
     """bench_terark flags that run the configuration (workload flags are not included).
 
     Key tree: level capacities (MB) and run limits, levels sized by key-tree bytes (--kt_plain_size). Value tree:
     capacities and run limits, every run above the last level drained into it after the load so the test starts
-    from the shape's steady state (--vt_drain_after_load), dual-path lookup (--vt_spec_aio) and write pacing
-    (--vt_pace_w). A log runs TerarkDB's value log and GC with ValueStrata's data blocks for large values and write
-    pacing (--kv_mech)."""
+    from the shape's steady state (--vt_drain_after_load), and dual-path lookup (--vt_spec_aio). A log runs
+    TerarkDB's value log and GC with ValueStrata's data blocks for large values (--kv_mech)."""
     t, kt, vt = cfg["t"], cfg["kt"], cfg["vt"]
     key = f"--kt_plain_size --kt_caps_mb={_mb(kt['caps'])} --kt_runs={','.join(map(str, kt['runs']))}"
     if vt is None:
@@ -483,8 +468,7 @@ def bench_flags(wl, cfg, pace_theta):
     if vt["log"]:
         return f"{LOG_FLAGS} {blob} {key} --kv_mech"
     val = f"--vt_runs={','.join(map(str, vt['runs']))} --vt_caps_mb={_mb(vt['caps'])} --vt_drain_after_load"
-    W = pacing_factor(wl, t, vt, pace_theta)
-    return f"{OURS_FLAGS} {blob} {val} {key} --vt_spec_aio --vt_pace_w={W:.2f}"
+    return f"{OURS_FLAGS} {blob} {val} {key} --vt_spec_aio"
 
 
 # ----- workload inputs ------------------------------------------------------------------------------------------------
@@ -616,9 +600,7 @@ def main(argv=None):
     model = Model(wl)
     (cfg, r), rows = model.optimize(threshold_grid(a.value_cap, a.threshold_step))
     secs = time.time() - t0
-    # The engine's write pacing takes the Zipf exponent of the benchmark's update keys (--zipf_write, else --zipf),
-    # also when the keys come from another key model; this is how the paper's runs computed it.
-    flags = bench_flags(wl, cfg, zipf_write)
+    flags = bench_flags(wl, cfg)
     if a.flags_only:
         print(flags)
         return 0

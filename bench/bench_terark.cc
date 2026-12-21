@@ -80,16 +80,16 @@ DEFINE_string(kt_runs, "",
               "key-tree run limits n_1,...,n_K, one per --kt_caps_mb level: the key-tree shape of value_tree.h "
               "(logical level j = n_j physical levels, partial compaction; num_levels = 1 + sum). Empty: leveled");
 DEFINE_int32(l0_trigger, 0, "key-tree level-0 file count that starts a compaction (0 = TerarkDB's 4)");
-DEFINE_bool(vt_pace, true,
-            "ours: write pacing, flush and compaction writes limited to the rate the shape needs, "
-            "(1 + sum_i T_i/n_i) x the user bytes written per second over the last 10 s; no limit while no "
-            "point or range lookup runs (load, post-load drain, idle). false = no limit");
+DEFINE_bool(vt_pace, false,
+            "ours and --kv_mech, optional (off by default): write pacing, flush and compaction writes limited to "
+            "the rate the shape needs, (1 + sum_i T_i/n_i) x the user bytes written per second over the last 10 s; "
+            "no limit while no point or range lookup runs (load, post-load drain, idle)");
 DEFINE_double(vt_pace_w, 0,
               "ours, --vt_pace: rewrite factor W from the cost model (1 + sum_i f_i T_i/n_i, f_i = survival); 0 = "
               "1 + sum_i T_i/n_i from --vt_runs/--vt_caps_mb");
 DEFINE_bool(kv_mech, false,
-            "TerarkDB mode (--system=terark) with ValueStrata's own data blocks for large values and write pacing "
-            "(ValueStrata's log choice); the log's rewrite factor is W = 1 + (1-g)/g, g = --terark_gc_ratio (GC "
+            "TerarkDB mode (--system=terark) with ValueStrata's own data blocks for large values (ValueStrata's "
+            "log choice); with --vt_pace, the log's rewrite factor is W = 1 + (1-g)/g, g = --terark_gc_ratio (GC "
             "rewrites a file's live share (1-g) to reclaim its garbage g)");
 DEFINE_int32(vt_pace_fixed_mb, 0,
              "ours, --vt_pace: a fixed limit (MB/s) instead of W x ingest, with the same lifting "
