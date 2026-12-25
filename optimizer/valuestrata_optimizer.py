@@ -16,8 +16,8 @@ value space are shaped independently (Section 3.4), and each tree's shape is cal
 cost a_i T_i / n_i + b_i n_i (Equation (8)) has its best run limit at n_i* = sqrt(a_i T_i / b_i) (Equation (7)), the
 ratios give every level the same marginal cost, and survival f_i and probe positions c_i are iterated to a fixed
 point. Thresholds are swept over a grid: 0 B, 64 B to the largest value size in steps of x2, and infinity (every value
-inline). When every value inline costs the least but a threshold that separates values costs at most 1 % more, the
-optimizer takes that threshold (Section 4).
+inline). Configurations whose predicted costs are within 1 % of the least are tied, and the optimizer takes the one
+with the smallest threshold (Section 4).
 
 The result is printed as a summary and as the flags of the benchmark driver bench_terark that run ValueStrata in the
 chosen configuration (--flags-only prints the flags alone). A value tree runs as --system=ours; a log runs as
@@ -47,7 +47,7 @@ RUN_FRACTION = 0.1         # r: share of the value tree's runs a range lookup se
 BLOOM_BITS = 10.0          # Bloom-filter bits per key in both trees
 EPS = math.exp(-BLOOM_BITS * math.log(2) ** 2)   # Bloom-filter false-positive rate
 MAX_RATIO = 64.0           # every size ratio T_i is capped at 64 (Section 4, the optimizer)
-SEP_TIE = 0.01             # separate when that costs at most 1 % more than every value inline (Section 4)
+COST_TIE = 0.01            # costs within 1 % of the least are tied; the smallest threshold wins (Section 4)
 MAX_LEVELS = 12            # level counts tried per tree
 E_PTR = 8.6                # key-tree bytes of a separated value's pointer
 KEY_TREE_ENTRY = 17.5      # key-tree bytes of a key (24 B key + 8 B sequence/type, prefix-compressed in blocks)
@@ -425,15 +425,12 @@ class Model:
         return min(rows, key=lambda x: x[1]["J"])
 
     def optimize(self, thresholds):
-        """Equation (6): the configuration with the least J over the threshold grid (the first on ties). If it keeps
-        every value inline, the cheapest configuration that separates values wins when it costs at most SEP_TIE more."""
+        """Equation (6): the configuration with the least J over the threshold grid. Among the configurations whose J
+        is within COST_TIE of the least, the one with the smallest threshold wins; thresholds must be in ascending
+        order, INLINE last."""
         rows = [self.solve(t) for t in thresholds]
-        best = min(rows, key=lambda x: x[1]["J"])
-        sep = [x for x in rows if x[0]["vt"] is not None]
-        if best[0]["vt"] is None and sep:
-            alt = min(sep, key=lambda x: x[1]["J"])
-            if alt[1]["J"] <= (1 + SEP_TIE) * best[1]["J"]:
-                best = alt
+        least = min(res["J"] for _, res in rows)
+        best = next(row for row in rows if row[1]["J"] <= (1 + COST_TIE) * least)
         return best, rows
 
 
