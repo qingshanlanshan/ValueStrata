@@ -83,7 +83,7 @@ DEFINE_int32(l0_trigger, 0, "key-tree level-0 file count that starts a compactio
 DEFINE_bool(vt_pace, false,
             "ours and --kv_mech, optional (off by default): write pacing, flush and compaction writes limited to "
             "the rate the shape needs, (1 + sum_i T_i/n_i) x the user bytes written per second over the last 10 s; "
-            "no limit while no point or range lookup runs (load, post-load drain, idle)");
+            "no limit while no point or range lookup runs (load, idle)");
 DEFINE_double(vt_pace_w, 0,
               "ours, --vt_pace: rewrite factor W from the cost model (1 + sum_i f_i T_i/n_i, f_i = survival); 0 = "
               "1 + sum_i T_i/n_i from --vt_runs/--vt_caps_mb");
@@ -94,9 +94,7 @@ DEFINE_bool(kv_mech, false,
 DEFINE_int32(vt_pace_fixed_mb, 0,
              "ours, --vt_pace: a fixed limit (MB/s) instead of W x ingest, with the same lifting "
              "(no lookups, write stalls); 0 = derived");
-DEFINE_bool(vt_drain_after_load, false,
-            "ours, prepare: after the load, drain every value-tree run above the last level into the last "
-            "level (value_tree_drain_all), so the workload starts from the model's steady state");
+DEFINE_bool(vt_drain_after_load, false, "ours, prepare only");
 DEFINE_double(terark_gc_ratio, 0.2, "terark: garbage ratio that starts GC (0.2, as BlobDB's force threshold; this TerarkDB branch defaults to 0.05)");
 DEFINE_bool(scan_values, true, "ours: scans use DB::ScanValues (false: plain iterator)");
 
@@ -150,7 +148,7 @@ std::atomic<uint64_t> g_lookups{0};
 // (one flush, then T_i/n_i per value-tree level, T_1 = C_1 / write buffer), so maintenance needs W x ingest on
 // average; the pacer spends exactly that, evenly. Every second it sets the rate limiter to max(kPaceMinMb,
 // W x ingest), ingest = user bytes written over the last 10 s; with no point or range lookup in that window (the
-// load, the post-load drain, the pause) the limit is lifted, and while the engine delays or stops writes it is lifted
+// load, the pause) the limit is lifted, and while the engine delays or stops writes it is lifted
 // too, so pacing never causes a write stall (a stall would lower the ingest and with it the limit).
 class Pacer {
  public:
@@ -518,8 +516,6 @@ class TerarkEngine {
   void WaitIdle() {
     WaitQuiet();
     if (!(fresh_ && ours() && FLAGS_vt_drain_after_load) || drained_) return;
-    // Prepare only: move the loaded data into the last value-tree level, then
-    // go back to the shape's normal compaction rule.
     drained_ = true;
     const int64_t t0 = bench::NowUs();
     Status s = db_->SetOptions({{"value_tree_drain_all", "true"}});

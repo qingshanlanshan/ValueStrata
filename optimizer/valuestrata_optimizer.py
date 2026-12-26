@@ -452,9 +452,8 @@ def bench_flags(wl, cfg):
     """bench_terark flags that run the configuration (workload flags are not included).
 
     Key tree: level capacities (MB) and run limits, levels sized by key-tree bytes (--kt_plain_size). Value tree:
-    capacities and run limits, every run above the last level drained into it after the load so the test starts
-    from the shape's steady state (--vt_drain_after_load), and dual-path lookup (--vt_spec_aio). A log runs
-    TerarkDB's value log and GC with ValueStrata's data blocks for large values (--kv_mech)."""
+    capacities and run limits, and dual-path lookup (--vt_spec_aio). A log runs TerarkDB's value log and GC with
+    ValueStrata's data blocks for large values (--kv_mech)."""
     t, kt, vt = cfg["t"], cfg["kt"], cfg["vt"]
     key = f"--kt_plain_size --kt_caps_mb={_mb(kt['caps'])} --kt_runs={','.join(map(str, kt['runs']))}"
     if vt is None:

@@ -980,14 +980,10 @@ bool PickRuns(const std::vector<std::vector<const ValueTreeRun*>>& levels,
     *out = std::move(d);
     return true;
   };
-  // After a bulk load (value_tree_drain_all): every idle run above the last
-  // level goes into the last level in one value-tree compaction.
   if (mopts.value_tree_drain_all) {
     for (size_t i = 0; i <= L; ++i) {
       if (level_busy[i]) return false;
     }
-    // The drain as one partial compaction: every run above the last level into
-    // the last level's open run.
     std::vector<const ValueTreeRun*> src;
     int lowest = -1;
     for (size_t i = 0; i < L; ++i) {
@@ -1003,9 +999,6 @@ bool PickRuns(const std::vector<std::vector<const ValueTreeRun*>>& levels,
         *pick = std::move(d);
         return true;
       }
-      // A drain a partial compaction cannot express is done as a whole-run
-      // drain at file level (rewrite_all); no compaction here would leave
-      // writes stopped once value-tree level 0 filled.
       g_value_tree_diag.partial_fallback++;
       if (make_partial(src, lowest, int(L), 1, &d, true)) {
         *pick = std::move(d);

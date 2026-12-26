@@ -352,9 +352,6 @@ struct ColumnFamilyOptions : public AdvancedColumnFamilyOptions {
   // TerarkDB behaviour.
   std::vector<int> value_tree_run_numbers;
   std::vector<uint64_t> value_tree_level_capacities;
-  // Drain every run above the last level into the last level in one
-  // value-tree compaction (set after a bulk load so that the workload starts
-  // from the steady state the shape model describes; reset afterwards).
   bool value_tree_drain_all = false;
 
   // This is a factory that provides TableFactory objects.
